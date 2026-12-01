@@ -1,0 +1,6 @@
+{
+  "name": "TruScore Finance",
+  "description": "Digital credit application portal with verified mobile OTP onboarding, ₹59 Razorpay UPI platform fee verification, and administrative review dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
