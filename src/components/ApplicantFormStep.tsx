@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, FileCheck, Lock, Upload } from 'lucide-react';
+import { apiUrl } from '../lib/api';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  FileCheck,
+  Lock,
+  MapPin,
+  RefreshCw,
+  Upload,
+} from 'lucide-react';
 import type { ApplicantFormData, OtpVerificationState, UploadedDocsState } from '../types/application';
+import type { DetectedLocationInfo } from './QuickStartStep';
 
 interface ApplicantFormStepProps {
   formData: ApplicantFormData;
@@ -8,6 +20,7 @@ interface ApplicantFormStepProps {
   docs: UploadedDocsState;
   onDocChange: (key: keyof UploadedDocsState, file: File | null) => void;
   otpState: OtpVerificationState;
+  onLocationDetected: (loc: DetectedLocationInfo) => void;
   onBackToStart: () => void;
   onSubmitApplication: () => void;
   submittingApplication: boolean;
@@ -65,6 +78,57 @@ const INDIAN_STATES = [
   'West Bengal',
 ];
 
+const CITY_SUGGESTIONS: Array<{ city: string; state: string; pin: string }> = [
+  { city: 'Bengaluru', state: 'Karnataka', pin: '560001' },
+  { city: 'Mumbai', state: 'Maharashtra', pin: '400001' },
+  { city: 'New Delhi', state: 'Delhi NCR', pin: '110001' },
+  { city: 'Hyderabad', state: 'Telangana', pin: '500001' },
+  { city: 'Pune', state: 'Maharashtra', pin: '411001' },
+  { city: 'Jaipur', state: 'Rajasthan', pin: '302001' },
+  { city: 'Lucknow', state: 'Uttar Pradesh', pin: '226001' },
+  { city: 'Patna', state: 'Bihar', pin: '800001' },
+];
+
+const EMAIL_DOMAINS = ['gmail.com', 'yahoo.com', 'outlook.com', 'icloud.com'];
+const EMPLOYER_SUGGESTIONS = [
+  'Self-Employed / Own Business',
+  'TCS',
+  'Infosys',
+  'Wipro',
+  'HDFC Bank',
+  'Government Department',
+];
+const DESIGNATION_SUGGESTIONS = [
+  'Business Proprietor',
+  'Software Engineer',
+  'Sales Executive',
+  'Accountant',
+  'Operations Manager',
+  'Supervisor',
+];
+const EXPERIENCE_CHIPS = ['1', '2', '3', '5', '8', '10'];
+const INCOME_CHIPS = [
+  { label: '₹20,000', val: '20000' },
+  { label: '₹35,000', val: '35000' },
+  { label: '₹50,000', val: '50000' },
+  { label: '₹75,000', val: '75000' },
+  { label: '₹1,00,000', val: '100000' },
+];
+const LOAN_AMOUNT_CHIPS = [
+  { label: '₹20,000', val: '20000' },
+  { label: '₹50,000', val: '50000' },
+  { label: '₹1,00,000', val: '100000' },
+  { label: '₹2,50,000', val: '250000' },
+  { label: '₹5,00,000', val: '500000' },
+];
+const DOB_PRESETS = [
+  { label: '1990', val: '1990-06-15' },
+  { label: '1995', val: '1995-06-15' },
+  { label: '1998', val: '1998-06-15' },
+  { label: '2000', val: '2000-06-15' },
+  { label: '2003', val: '2003-06-15' },
+];
+
 function formatMaskedAadhaarDisplay(digits: string): string {
   const clean = digits.replace(/\D/g, '');
   if (!clean) return '';
@@ -73,12 +137,24 @@ function formatMaskedAadhaarDisplay(digits: string): string {
   return `XXXX XXXX ${clean.slice(8, 12)}`;
 }
 
+function getAgeYears(dobStr: string): number | null {
+  if (!dobStr) return null;
+  const dob = new Date(dobStr);
+  if (Number.isNaN(dob.getTime())) return null;
+  const today = new Date();
+  let age = today.getFullYear() - dob.getFullYear();
+  const m = today.getMonth() - dob.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) age--;
+  return age;
+}
+
 export function ApplicantFormStep({
   formData,
   onChange,
   docs,
   onDocChange,
   otpState,
+  onLocationDetected,
   onBackToStart,
   onSubmitApplication,
   submittingApplication,
@@ -87,6 +163,8 @@ export function ApplicantFormStep({
   const [showAadhaar, setShowAadhaar] = useState(false);
   const [aadhaarFocused, setAadhaarFocused] = useState(false);
   const [photoThumbUrl, setPhotoThumbUrl] = useState<string | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [locMsg, setLocMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!docs.applicant_photo) {
@@ -109,6 +187,52 @@ export function ApplicantFormStep({
 
   const isMobileVerified =
     otpState.verified && otpState.verifiedMobile === formData.mobileNumber;
+
+  const emailLocalPart = formData.email.split('@')[0]?.trim() || '';
+  const showEmailSuggestions = !formData.email.includes('@') || formData.email.endsWith('@');
+  const calculatedAge = getAgeYears(formData.dob);
+
+  const matchedCityPin = CITY_SUGGESTIONS.find(
+    (c) => c.city.toLowerCase() === formData.city.trim().toLowerCase()
+  );
+
+  const handleDetectAddressLocation = () => {
+    setLocMsg(null);
+    if (!navigator.geolocation) {
+      setLocMsg('Geolocation not supported on this device.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const resp = await fetch(
+            apiUrl(`/api/location/reverse?lat=${encodeURIComponent(pos.coords.latitude)}&lon=${encodeURIComponent(pos.coords.longitude)}`)
+          );
+          const data = (await resp.json()) as DetectedLocationInfo;
+          onLocationDetected({
+            lat: data.lat ?? pos.coords.latitude,
+            lon: data.lon ?? pos.coords.longitude,
+            addressLine: data.addressLine || '',
+            city: data.city || '',
+            state: data.state || '',
+            pinCode: data.pinCode || '',
+            displayName: data.displayName || '',
+          });
+          setLocMsg('Address fields updated from current location.');
+        } catch {
+          setLocMsg('Location coordinates captured; enter street details manually if needed.');
+        } finally {
+          setLocating(false);
+        }
+      },
+      () => {
+        setLocating(false);
+        setLocMsg('Location access denied.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
 
   const completedChecklist = [
     { label: 'Verified Mobile, Name & Photo', done: Boolean(isMobileVerified && formData.fullName.trim() && docs.applicant_photo) },
@@ -212,7 +336,7 @@ export function ApplicantFormStep({
               01. Aadhaar &amp; Personal Details
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              All fields marked with * are mandatory. Your Aadhaar number is masked in the interface and encrypted with AES-256-GCM at rest.
+              Tap any suggestion below a box for faster entry. Aadhaar is masked in the UI and encrypted with AES-256-GCM.
             </p>
           </div>
 
@@ -223,12 +347,17 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="fullNameRead"
+                name="name"
                 type="text"
+                autoComplete="name"
                 required
                 value={formData.fullName}
                 onChange={(e) => updateField('fullName', e.target.value)}
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <p className="mt-1 text-xs text-slate-500">
+                Match exact spelling on Aadhaar &amp; PAN card.
+              </p>
             </div>
 
             <div>
@@ -237,12 +366,29 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="dob"
+                name="bday"
                 type="date"
+                autoComplete="bday"
                 required
                 value={formData.dob}
                 onChange={(e) => updateField('dob', e.target.value)}
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-500">
+                  {calculatedAge !== null ? `Age: ${calculatedAge} yrs (18+ required)` : 'Quick birth year:'}
+                </span>
+                {DOB_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => updateField('dob', preset.val)}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 hover:bg-slate-100"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -276,7 +422,7 @@ export function ApplicantFormStep({
                 </button>
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Automatically masked as XXXX XXXX 1234 outside active editing.
+                {formData.aadhaarNumber.length}/12 digits · Masked as XXXX XXXX {formData.aadhaarNumber.slice(-4) || '1234'}
               </p>
             </div>
 
@@ -286,27 +432,64 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="email"
+                name="email"
                 type="email"
+                autoComplete="email"
                 required
                 value={formData.email}
                 onChange={(e) => updateField('email', e.target.value)}
-                placeholder="applicant@domain.com"
+                placeholder="applicant@gmail.com"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              {showEmailSuggestions && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-slate-500">Quick domain:</span>
+                  {EMAIL_DOMAINS.map((domain) => (
+                    <button
+                      key={domain}
+                      type="button"
+                      onClick={() => {
+                        const base = emailLocalPart || 'name';
+                        updateField('email', `${base}@${domain}`);
+                      }}
+                      className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      @{domain}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </section>
 
         {/* Section 2: Full Residential Address */}
         <section className="rounded-xl border border-slate-200 bg-white p-6 md:p-8">
-          <div className="mb-6 border-b border-slate-100 pb-4">
-            <h2 className="font-display text-lg font-semibold text-slate-900">
-              02. Full Residential Address
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Current residential address matching your KYC records.
-            </p>
+          <div className="mb-6 flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-slate-900">
+                02. Full Residential Address
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Use current location or quick city suggestions to auto-fill address fields.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={locating}
+              onClick={handleDetectAddressLocation}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700/30 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 whitespace-nowrap"
+            >
+              {locating ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <MapPin className="h-3.5 w-3.5" />}
+              {locating ? 'Detecting...' : 'Auto-Fill Current Location'}
+            </button>
           </div>
+
+          {locMsg && (
+            <p className="mb-4 text-xs text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-3 py-2">
+              {locMsg}
+            </p>
+          )}
 
           <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
             <div className="md:col-span-3">
@@ -315,6 +498,8 @@ export function ApplicantFormStep({
               </label>
               <textarea
                 id="addressLine"
+                name="street-address"
+                autoComplete="street-address"
                 rows={2}
                 required
                 value={formData.addressLine}
@@ -322,6 +507,19 @@ export function ApplicantFormStep({
                 placeholder="House/Flat No., Building, Street, Landmark"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-500">Insert prefix:</span>
+                {['House No. ', 'Flat No. ', 'Sector ', 'Near '].map((prefix) => (
+                  <button
+                    key={prefix}
+                    type="button"
+                    onClick={() => updateField('addressLine', `${formData.addressLine}${formData.addressLine ? ', ' : ''}${prefix}`)}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100"
+                  >
+                    + {prefix.trim()}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -330,13 +528,53 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="city"
+                name="address-level2"
+                autoComplete="address-level2"
+                list="city-suggestions-list"
                 type="text"
                 required
                 value={formData.city}
-                onChange={(e) => updateField('city', e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const match = CITY_SUGGESTIONS.find((c) => c.city.toLowerCase() === val.toLowerCase());
+                  if (match) {
+                    onChange({
+                      ...formData,
+                      city: match.city,
+                      state: formData.state || match.state,
+                      pinCode: formData.pinCode || match.pin,
+                    });
+                  } else {
+                    updateField('city', val);
+                  }
+                }}
                 placeholder="e.g., Bengaluru"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <datalist id="city-suggestions-list">
+                {CITY_SUGGESTIONS.map((c) => (
+                  <option key={c.city} value={c.city} />
+                ))}
+              </datalist>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {CITY_SUGGESTIONS.slice(0, 4).map((c) => (
+                  <button
+                    key={c.city}
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...formData,
+                        city: c.city,
+                        state: c.state,
+                        pinCode: formData.pinCode || c.pin,
+                      })
+                    }
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100"
+                  >
+                    {c.city}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -345,6 +583,8 @@ export function ApplicantFormStep({
               </label>
               <select
                 id="state"
+                name="address-level1"
+                autoComplete="address-level1"
                 required
                 value={formData.state}
                 onChange={(e) => updateField('state', e.target.value)}
@@ -365,6 +605,8 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="pinCode"
+                name="postal-code"
+                autoComplete="postal-code"
                 type="text"
                 inputMode="numeric"
                 maxLength={6}
@@ -374,6 +616,18 @@ export function ApplicantFormStep({
                 placeholder="6-digit PIN"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500">
+                <span>{formData.pinCode.length}/6 digits</span>
+                {matchedCityPin && formData.pinCode !== matchedCityPin.pin && (
+                  <button
+                    type="button"
+                    onClick={() => updateField('pinCode', matchedCityPin.pin)}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 hover:bg-slate-100"
+                  >
+                    Use {matchedCityPin.pin}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </section>
@@ -385,7 +639,7 @@ export function ApplicantFormStep({
               03. Education, Employment &amp; Loan Requirements
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Used for underwriting assessment and eligibility scoring.
+              Quick-pick suggestions help complete your underwriting details rapidly.
             </p>
           </div>
 
@@ -408,6 +662,22 @@ export function ApplicantFormStep({
                   </option>
                 ))}
               </select>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {["Higher Secondary (12th)", "Bachelor's Degree", "Master's Degree"].map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => updateField('education', opt)}
+                    className={`rounded border px-2 py-0.5 text-[11px] ${
+                      formData.education === opt
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 font-medium'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -428,6 +698,22 @@ export function ApplicantFormStep({
                   </option>
                 ))}
               </select>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {['Salaried (Private Sector)', 'Business Owner', 'Self-Employed Professional'].map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => updateField('employmentType', opt)}
+                    className={`rounded border px-2 py-0.5 text-[11px] ${
+                      formData.employmentType === opt
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 font-medium'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.replace(' (Private Sector)', '').replace(' Professional', '')}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -436,6 +722,9 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="employerName"
+                name="organization"
+                autoComplete="organization"
+                list="employer-suggestions-list"
                 type="text"
                 required
                 value={formData.employerName}
@@ -443,6 +732,23 @@ export function ApplicantFormStep({
                 placeholder="Company or registered firm name"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <datalist id="employer-suggestions-list">
+                {EMPLOYER_SUGGESTIONS.map((s) => (
+                  <option key={s} value={s} />
+                ))}
+              </datalist>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {EMPLOYER_SUGGESTIONS.slice(0, 4).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => updateField('employerName', s)}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100"
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -451,6 +757,9 @@ export function ApplicantFormStep({
               </label>
               <input
                 id="designation"
+                name="organization-title"
+                autoComplete="organization-title"
+                list="designation-suggestions-list"
                 type="text"
                 required
                 value={formData.designation}
@@ -458,6 +767,23 @@ export function ApplicantFormStep({
                 placeholder="e.g., Senior Analyst"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <datalist id="designation-suggestions-list">
+                {DESIGNATION_SUGGESTIONS.map((s) => (
+                  <option key={s} value={s} />
+                ))}
+              </datalist>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {DESIGNATION_SUGGESTIONS.slice(0, 4).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => updateField('designation', s)}
+                    className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100"
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -476,6 +802,22 @@ export function ApplicantFormStep({
                 placeholder="e.g., 4"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {EXPERIENCE_CHIPS.map((yr) => (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={() => updateField('experienceYears', yr)}
+                    className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                      formData.experienceYears === yr
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 font-semibold'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {yr} yr{yr === '1' ? '' : 's'}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -492,6 +834,22 @@ export function ApplicantFormStep({
                 placeholder="e.g., 65000"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {INCOME_CHIPS.map((chip) => (
+                  <button
+                    key={chip.val}
+                    type="button"
+                    onClick={() => updateField('monthlyIncome', chip.val)}
+                    className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                      formData.monthlyIncome === chip.val
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 font-semibold'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -512,45 +870,79 @@ export function ApplicantFormStep({
                   </option>
                 ))}
               </select>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {LOAN_PURPOSE_OPTIONS.slice(0, 3).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => updateField('loanPurpose', opt)}
+                    className={`rounded border px-2 py-0.5 text-[11px] ${
+                      formData.loanPurpose === opt
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 font-medium'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="loanAmount" className="block text-sm font-medium text-slate-700">
-                  Loan Amount (₹) *
-                </label>
-                <input
-                  id="loanAmount"
-                  type="number"
-                  min="10000"
-                  max="5000000"
-                  step="5000"
-                  required
-                  value={formData.loanAmount}
-                  onChange={(e) => updateField('loanAmount', e.target.value)}
-                  placeholder="250000"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
-                />
-              </div>
+            <div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="loanAmount" className="block text-sm font-medium text-slate-700">
+                    Loan Amount (₹) *
+                  </label>
+                  <input
+                    id="loanAmount"
+                    type="number"
+                    min="10000"
+                    max="5000000"
+                    step="5000"
+                    required
+                    value={formData.loanAmount}
+                    onChange={(e) => updateField('loanAmount', e.target.value)}
+                    placeholder="20000"
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                  />
+                </div>
 
-              <div>
-                <label htmlFor="loanTenureMonths" className="block text-sm font-medium text-slate-700">
-                  Tenure (Months) *
-                </label>
-                <select
-                  id="loanTenureMonths"
-                  required
-                  value={formData.loanTenureMonths}
-                  onChange={(e) => updateField('loanTenureMonths', e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
-                >
-                  <option value="6">6 months</option>
-                  <option value="12">12 months</option>
-                  <option value="24">24 months</option>
-                  <option value="36">36 months</option>
-                  <option value="48">48 months</option>
-                  <option value="60">60 months</option>
-                </select>
+                <div>
+                  <label htmlFor="loanTenureMonths" className="block text-sm font-medium text-slate-700">
+                    Tenure (Months) *
+                  </label>
+                  <select
+                    id="loanTenureMonths"
+                    required
+                    value={formData.loanTenureMonths}
+                    onChange={(e) => updateField('loanTenureMonths', e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                  >
+                    <option value="6">6 months</option>
+                    <option value="12">12 months</option>
+                    <option value="24">24 months</option>
+                    <option value="36">36 months</option>
+                    <option value="48">48 months</option>
+                    <option value="60">60 months</option>
+                  </select>
+                </div>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {LOAN_AMOUNT_CHIPS.map((chip) => (
+                  <button
+                    key={chip.val}
+                    type="button"
+                    onClick={() => updateField('loanAmount', chip.val)}
+                    className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                      formData.loanAmount === chip.val
+                        ? 'border-teal-700 bg-teal-50 text-teal-800 font-semibold'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -579,6 +971,9 @@ export function ApplicantFormStep({
                 placeholder="ABCDE1234F"
                 className="mt-1.5 w-full md:w-1/2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm uppercase text-slate-900 placeholder:font-sans placeholder:normal-case placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
               />
+              <p className="mt-1 text-xs text-slate-500">
+                Format: 5 uppercase letters + 4 digits + 1 letter (e.g. ABCDE1234F) · {formData.panNumber.length}/10 characters
+              </p>
             </div>
           </div>
         </section>

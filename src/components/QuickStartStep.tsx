@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import { apiUrl } from '../lib/api';
 import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  MapPin,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -13,17 +15,39 @@ import type {
   RuntimeConfigStatus,
 } from '../types/application';
 
+export interface DetectedLocationInfo {
+  lat: number;
+  lon: number;
+  addressLine: string;
+  city: string;
+  state: string;
+  pinCode: string;
+  displayName: string;
+}
+
 interface QuickStartStepProps {
   fullName: string;
   mobileNumber: string;
   photoFile: File | null;
   config: RuntimeConfigStatus | null;
   otpState: OtpVerificationState;
+  detectedLocation: DetectedLocationInfo | null;
+  recentMobileNumbers: string[];
   onUpdateName: (name: string) => void;
   onUpdateMobile: (mobile: string) => void;
   onPhotoChange: (file: File | null) => void;
+  onLocationDetected: (loc: DetectedLocationInfo) => void;
   onVerified: (state: OtpVerificationState) => void;
   onProceedToDetails: () => void;
+}
+
+const MOBILE_PREFIX_SUGGESTIONS = ['98', '99', '97', '96', '88', '70'];
+
+function toTitleCase(val: string): string {
+  return val
+    .split(/\s+/)
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1).toLowerCase() : ''))
+    .join(' ');
 }
 
 export function QuickStartStep({
@@ -32,9 +56,12 @@ export function QuickStartStep({
   photoFile,
   config,
   otpState,
+  detectedLocation,
+  recentMobileNumbers,
   onUpdateName,
   onUpdateMobile,
   onPhotoChange,
+  onLocationDetected,
   onVerified,
   onProceedToDetails,
 }: QuickStartStepProps) {
@@ -47,6 +74,10 @@ export function QuickStartStep({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [mobileFocused, setMobileFocused] = useState(false);
 
   useEffect(() => {
     if (!photoFile) {
@@ -72,6 +103,58 @@ export function QuickStartStep({
   const isLiveConfigured = Boolean(config?.otp.configured);
   const isAadhaarGateway = config?.otp.verificationMethod === 'AADHAAR_OTP_AUTH';
 
+  const handleDetectLocation = () => {
+    setLocationError(null);
+    if (!navigator.geolocation) {
+      setLocationError('Geolocation is not supported on this device/browser.');
+      return;
+    }
+
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const lat = position.coords.latitude;
+        const lon = position.coords.longitude;
+        try {
+          const resp = await fetch(
+            apiUrl(`/api/location/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`)
+          );
+          const data = (await resp.json()) as DetectedLocationInfo;
+          onLocationDetected({
+            lat: data.lat ?? lat,
+            lon: data.lon ?? lon,
+            addressLine: data.addressLine || '',
+            city: data.city || '',
+            state: data.state || '',
+            pinCode: data.pinCode || '',
+            displayName: data.displayName || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+          });
+        } catch {
+          onLocationDetected({
+            lat,
+            lon,
+            addressLine: '',
+            city: '',
+            state: '',
+            pinCode: '',
+            displayName: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+          });
+        } finally {
+          setLocating(false);
+        }
+      },
+      (err) => {
+        setLocating(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationError('Location permission denied. Allow location access in browser/app settings.');
+        } else {
+          setLocationError('Unable to detect current GPS location. Please try again.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  };
+
   const handleSendOtp = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
@@ -88,7 +171,7 @@ export function QuickStartStep({
 
     setSending(true);
     try {
-      const resp = await fetch('/api/otp/send', {
+      const resp = await fetch(apiUrl('/api/otp/send'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -96,17 +179,23 @@ export function QuickStartStep({
           demoMode: !isLiveConfigured,
         }),
       });
-      const data = (await resp.json()) as {
+      const rawText = await resp.text();
+      let data: {
         challengeId?: string;
         expiresInSeconds?: number;
         verificationMethod?: string;
         provider?: string;
         demoOtp?: string;
         error?: string;
-      };
+      } = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        // Non-JSON response
+      }
 
       if (!resp.ok || !data.challengeId) {
-        setErrorMsg(data.error || 'Unable to send OTP.');
+        setErrorMsg(data.error || `Unable to send OTP (HTTP ${resp.status}).`);
         return;
       }
 
@@ -123,7 +212,7 @@ export function QuickStartStep({
         );
       }
     } catch {
-      setErrorMsg('Network error while contacting the OTP service.');
+      setErrorMsg('Unable to reach OTP server. Please check your connection and try again.');
     } finally {
       setSending(false);
     }
@@ -143,7 +232,7 @@ export function QuickStartStep({
 
     setVerifying(true);
     try {
-      const resp = await fetch('/api/otp/verify', {
+      const resp = await fetch(apiUrl('/api/otp/verify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -152,16 +241,22 @@ export function QuickStartStep({
           otpCode: otpCode.trim(),
         }),
       });
-      const data = (await resp.json()) as {
+      const rawText = await resp.text();
+      let data: {
         verified?: boolean;
         verificationMethod?: 'AADHAAR_OTP_AUTH' | 'MOBILE_SMS_OTP' | 'DEMO_MOBILE_OTP';
         verificationToken?: string;
         verifiedAt?: string;
         error?: string;
-      };
+      } = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        // Non-JSON response
+      }
 
       if (!resp.ok || !data.verified || !data.verificationToken) {
-        setErrorMsg(data.error || 'OTP verification failed.');
+        setErrorMsg(data.error || `OTP verification failed (HTTP ${resp.status}).`);
         return;
       }
 
@@ -175,7 +270,7 @@ export function QuickStartStep({
       setOtpCode('');
       setPreviewDemoOtp(null);
     } catch {
-      setErrorMsg('Network error while verifying OTP.');
+      setErrorMsg('Unable to reach OTP verification server. Please check your connection and retry.');
     } finally {
       setVerifying(false);
     }
@@ -202,22 +297,71 @@ export function QuickStartStep({
     onProceedToDetails();
   };
 
+  const formattedTitleCase = toTitleCase(fullName);
+  const showTitleCaseSuggestion =
+    fullName.trim().length >= 2 && formattedTitleCase !== fullName.trim();
+
   return (
     <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 items-start">
       <div className="lg:col-span-8 space-y-6">
         <section className="rounded-xl border border-slate-200 bg-white p-6 md:p-8">
-          <div className="border-b border-slate-100 pb-5">
-            <h2 className="font-display text-xl font-semibold text-slate-900">
-              01. Applicant Profile &amp; Mobile Verification
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Enter your full name, Aadhaar-linked mobile number, and upload your photograph, then verify your mobile OTP to begin your application.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-5">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-slate-900">
+                01. Applicant Profile, Location &amp; Mobile Verification
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Enter your full name, Aadhaar-linked mobile number, current location, and photograph, then verify your mobile OTP.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={locating}
+              onClick={handleDetectLocation}
+              className="inline-flex items-center gap-2 rounded-lg border border-teal-700/30 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              {locating ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  Detecting Location...
+                </>
+              ) : (
+                <>
+                  <MapPin className="h-3.5 w-3.5" />
+                  {detectedLocation ? 'Update Current Location' : 'Use Current Location'}
+                </>
+              )}
+            </button>
           </div>
 
           {errorMsg && (
             <div role="alert" className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
               {errorMsg}
+            </div>
+          )}
+
+          {locationError && (
+            <div role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+              {locationError}
+            </div>
+          )}
+
+          {detectedLocation && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
+              <div className="flex items-center gap-2">
+                <MapPin className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                <span>
+                  Current Location Detected:{' '}
+                  <strong className="font-semibold">
+                    {[detectedLocation.city, detectedLocation.state, detectedLocation.pinCode]
+                      .filter(Boolean)
+                      .join(', ') || detectedLocation.displayName}
+                  </strong>
+                </span>
+              </div>
+              <span className="font-mono text-[11px] text-emerald-800 tabular-nums">
+                {detectedLocation.lat.toFixed(4)}, {detectedLocation.lon.toFixed(4)}
+              </span>
             </div>
           )}
 
@@ -249,6 +393,7 @@ export function QuickStartStep({
                 <input
                   type="file"
                   accept=".jpg,.jpeg,.png,.webp"
+                  capture="user"
                   className="sr-only"
                   onChange={(e) => {
                     const file = e.target.files?.[0] || null;
@@ -272,13 +417,27 @@ export function QuickStartStep({
                 </label>
                 <input
                   id="qsFullName"
+                  name="name"
                   type="text"
+                  autoComplete="name"
                   required
                   value={fullName}
                   onChange={(e) => onUpdateName(e.target.value)}
                   placeholder="e.g., Aarav Sharma"
                   className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
                 />
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-500">Suggestion: Enter First + Last Name as printed on Aadhaar</span>
+                  {showTitleCaseSuggestion && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateName(formattedTitleCase)}
+                      className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800 hover:bg-teal-100"
+                    >
+                      Format as “{formattedTitleCase}”
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -292,11 +451,16 @@ export function QuickStartStep({
                     </span>
                     <input
                       id="qsMobileNumber"
+                      name="tel"
                       type="tel"
+                      autoComplete="tel-national"
+                      list="mobile-suggestions-list"
                       inputMode="numeric"
                       maxLength={10}
                       required
                       disabled={isVerifiedForCurrentMobile}
+                      onFocus={() => setMobileFocused(true)}
+                      onBlur={() => window.setTimeout(() => setMobileFocused(false), 180)}
                       value={mobileNumber}
                       onChange={(e) => {
                         const next = e.target.value.replace(/\D/g, '').slice(0, 10);
@@ -309,6 +473,12 @@ export function QuickStartStep({
                       className="w-full rounded-r-lg px-3.5 py-2.5 font-mono text-sm text-slate-900 tabular-nums placeholder:font-sans placeholder:text-slate-400 disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none"
                     />
                   </div>
+
+                  <datalist id="mobile-suggestions-list">
+                    {recentMobileNumbers.map((num) => (
+                      <option key={num} value={num} />
+                    ))}
+                  </datalist>
 
                   {!isVerifiedForCurrentMobile && (
                     <button
@@ -333,6 +503,45 @@ export function QuickStartStep({
                     </button>
                   )}
                 </div>
+
+                {/* Live suggestions while entering mobile number */}
+                {!isVerifiedForCurrentMobile && (mobileFocused || mobileNumber.length < 10) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="text-slate-500">
+                      {mobileNumber.length === 0
+                        ? 'Quick start prefix:'
+                        : `${mobileNumber.length}/10 digits${/^[6-9]\d{9}$/.test(mobileNumber) ? ' · Ready for OTP' : ' · Must start with 6, 7, 8, or 9'}`}
+                    </span>
+                    {mobileNumber.length === 0 &&
+                      MOBILE_PREFIX_SUGGESTIONS.map((prefix) => (
+                        <button
+                          key={prefix}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            onUpdateMobile(prefix);
+                          }}
+                          className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700 hover:bg-slate-100"
+                        >
+                          {prefix}…
+                        </button>
+                      ))}
+                    {recentMobileNumbers.map((savedNum) => (
+                      <button
+                        key={savedNum}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onUpdateMobile(savedNum);
+                        }}
+                        className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 font-mono text-[11px] font-medium text-teal-800 hover:bg-teal-100"
+                      >
+                        Use +91 {savedNum}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <p className="mt-1.5 text-xs text-slate-500">
                   {isAadhaarGateway
                     ? 'Verified via authorized Aadhaar OTP gateway.'
@@ -346,11 +555,20 @@ export function QuickStartStep({
                 <div className="rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-xs text-teal-900 space-y-2">
                   <p>{infoMsg}</p>
                   {previewDemoOtp && (
-                    <div className="flex items-center justify-between rounded-md border border-teal-300 bg-white px-3 py-2">
-                      <span className="font-medium text-slate-700">Preview Demo OTP Code:</span>
-                      <span className="font-mono text-base font-bold tracking-widest text-teal-800 tabular-nums">
-                        {previewDemoOtp}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-teal-300 bg-white px-3 py-2">
+                      <div>
+                        <span className="font-medium text-slate-700">Preview Demo OTP Code: </span>
+                        <span className="font-mono text-base font-bold tracking-widest text-teal-800 tabular-nums">
+                          {previewDemoOtp}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOtpCode(previewDemoOtp)}
+                        className="rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100"
+                      >
+                        Auto-fill OTP
+                      </button>
                     </div>
                   )}
                 </div>
@@ -365,6 +583,7 @@ export function QuickStartStep({
                     <input
                       id="qsOtpCode"
                       type="text"
+                      autoComplete="one-time-code"
                       inputMode="numeric"
                       maxLength={8}
                       value={otpCode}
@@ -446,10 +665,10 @@ export function QuickStartStep({
             <span>Step-by-Step Verification</span>
           </div>
           <p>
-            1. Start with your Full Name, Mobile OTP verification, and Photograph.
+            1. Start with your Full Name, Current Location, Mobile OTP verification, and Photograph.
           </p>
           <p>
-            2. Provide Aadhaar (masked in UI), residential address, employment, income, loan requirements, PAN, and supporting KYC documents.
+            2. Smart input suggestions help you quickly fill Aadhaar, address, employment, income, loan requirements, PAN, and supporting KYC documents.
           </p>
           <p>
             3. All sensitive fields and files are protected using AES-256-GCM encryption on the server.

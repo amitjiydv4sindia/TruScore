@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
+import { apiUrl } from '../lib/api';
 
 interface TrackedApplication {
   applicationId: string;
@@ -30,7 +31,7 @@ export function TrackApplicationView({ initialId = '' }: TrackApplicationViewPro
     setError(null);
     setResult(null);
     try {
-      const resp = await fetch(`/api/applications/track/${encodeURIComponent(clean)}`);
+      const resp = await fetch(apiUrl(`/api/applications/track/${encodeURIComponent(clean)}`));
       const data = (await resp.json()) as TrackedApplication & { error?: string };
       if (!resp.ok) {
         setError(data.error || 'Application not found.');

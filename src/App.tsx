@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
+import { apiUrl } from './lib/api';
 import { TopBar } from './components/TopBar';
-import { QuickStartStep } from './components/QuickStartStep';
+import { QuickStartStep, type DetectedLocationInfo } from './components/QuickStartStep';
 import { ApplicantFormStep } from './components/ApplicantFormStep';
+import { EligibilityCelebrationStep } from './components/EligibilityCelebrationStep';
 import { PaymentStep } from './components/PaymentStep';
 import { SuccessStep } from './components/SuccessStep';
 import { TrackApplicationView } from './components/TrackApplicationView';
@@ -35,8 +37,8 @@ const INITIAL_FORM_DATA: ApplicantFormData = {
   experienceYears: '',
   monthlyIncome: '',
   loanPurpose: '',
-  loanAmount: '250000',
-  loanTenureMonths: '24',
+  loanAmount: '20000',
+  loanTenureMonths: '12',
   panRequired: true,
   panNumber: '',
 };
@@ -56,6 +58,41 @@ const INITIAL_OTP: OtpVerificationState = {
   verifiedMobile: null,
 };
 
+const SUPPORTED_STATES = [
+  'Andhra Pradesh',
+  'Assam',
+  'Bihar',
+  'Chhattisgarh',
+  'Delhi NCR',
+  'Goa',
+  'Gujarat',
+  'Haryana',
+  'Himachal Pradesh',
+  'Jharkhand',
+  'Karnataka',
+  'Kerala',
+  'Madhya Pradesh',
+  'Maharashtra',
+  'Odisha',
+  'Punjab',
+  'Rajasthan',
+  'Tamil Nadu',
+  'Telangana',
+  'Uttar Pradesh',
+  'Uttarakhand',
+  'West Bengal',
+];
+
+function matchStateOption(rawState: string): string {
+  const clean = rawState.trim().toLowerCase();
+  if (!clean) return '';
+  if (clean.includes('delhi')) return 'Delhi NCR';
+  const found = SUPPORTED_STATES.find(
+    (s) => s.toLowerCase() === clean || clean.includes(s.toLowerCase())
+  );
+  return found || '';
+}
+
 function isAdult(dobStr: string): boolean {
   const dob = new Date(dobStr);
   if (Number.isNaN(dob.getTime())) return false;
@@ -68,12 +105,14 @@ function isAdult(dobStr: string): boolean {
 
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('apply');
-  const [workflowStep, setWorkflowStep] = useState<1 | 2 | 3 | 4>(1);
+  const [workflowStep, setWorkflowStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [config, setConfig] = useState<RuntimeConfigStatus | null>(null);
 
   const [formData, setFormData] = useState<ApplicantFormData>(INITIAL_FORM_DATA);
   const [docs, setDocs] = useState<UploadedDocsState>(INITIAL_DOCS);
   const [formError, setFormError] = useState<string | null>(null);
+  const [detectedLocation, setDetectedLocation] = useState<DetectedLocationInfo | null>(null);
+  const [recentMobileNumbers, setRecentMobileNumbers] = useState<string[]>([]);
 
   const [otpState, setOtpState] = useState<OtpVerificationState>(INITIAL_OTP);
   const [submittingDraft, setSubmittingDraft] = useState(false);
@@ -88,7 +127,7 @@ export default function App() {
 
   const loadConfig = useCallback(async () => {
     try {
-      const resp = await fetch('/api/config/status');
+      const resp = await fetch(apiUrl('/api/config/status'));
       if (resp.ok) {
         const data = (await resp.json()) as RuntimeConfigStatus;
         setConfig(data);
@@ -101,6 +140,18 @@ export default function App() {
   useEffect(() => {
     loadConfig();
   }, [loadConfig]);
+
+  const handleLocationDetected = (loc: DetectedLocationInfo) => {
+    setDetectedLocation(loc);
+    const matchedState = matchStateOption(loc.state);
+    setFormData((prev) => ({
+      ...prev,
+      addressLine: loc.addressLine || prev.addressLine,
+      city: loc.city || prev.city,
+      state: matchedState || prev.state,
+      pinCode: loc.pinCode || prev.pinCode,
+    }));
+  };
 
   const resetApplicationWorkflow = () => {
     setFormData(INITIAL_FORM_DATA);
@@ -208,7 +259,7 @@ export default function App() {
       if (docs.income_proof) fd.append('income_proof', docs.income_proof);
       if (docs.applicant_photo) fd.append('applicant_photo', docs.applicant_photo);
 
-      const resp = await fetch('/api/applications/draft', {
+      const resp = await fetch(apiUrl('/api/applications/draft'), {
         method: 'POST',
         body: fd,
       });
@@ -221,6 +272,7 @@ export default function App() {
       }
 
       setDraftSession(data);
+      // Step 3: Patakha & sound celebration showing Eligible for ₹20,000 only before ₹59 fee demand
       setWorkflowStep(3);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
@@ -238,7 +290,7 @@ export default function App() {
 
     try {
       const resp = await fetch(
-        `/api/applications/${encodeURIComponent(draftSession.draftRef)}/confirm`,
+        apiUrl(`/api/applications/${encodeURIComponent(draftSession.draftRef)}/confirm`),
         {
           method: 'POST',
           headers: {
@@ -255,7 +307,7 @@ export default function App() {
       }
 
       setFinalReceipt(data);
-      setWorkflowStep(4);
+      setWorkflowStep(5);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
       setConfirmFinalError('Network error while generating final Application ID.');
@@ -264,12 +316,13 @@ export default function App() {
     }
   };
 
-  // Top progress steps intentionally omit ₹59 until Step 3 is reached after Submit Application
+  // Top progress steps omit ₹59 until Step 4 PaymentStep is reached
   const stepsMeta = [
     { step: 1, title: '01. Mobile, Name & Photo' },
     { step: 2, title: '02. KYC & Loan Details' },
-    { step: 3, title: '03. Verification & Payment' },
-    { step: 4, title: '04. Confirmation' },
+    { step: 3, title: '03. Eligibility Check' },
+    { step: 4, title: '04. Verification & Payment' },
+    { step: 5, title: '05. Confirmation' },
   ];
 
   return (
@@ -293,7 +346,7 @@ export default function App() {
                   Credit Application &amp; Verification Portal
                 </h1>
                 <p className="mt-2 text-sm text-slate-600">
-                  Start with your name, Aadhaar-linked mobile number, and photograph, then complete your encrypted KYC profile.
+                  Start with your name, current location, Aadhaar-linked mobile number, and photograph, then complete your encrypted KYC profile.
                 </p>
               </div>
 
@@ -326,6 +379,8 @@ export default function App() {
                 photoFile={docs.applicant_photo}
                 config={config}
                 otpState={otpState}
+                detectedLocation={detectedLocation}
+                recentMobileNumbers={recentMobileNumbers}
                 onUpdateName={(name) => setFormData((prev) => ({ ...prev, fullName: name }))}
                 onUpdateMobile={(mobile) => {
                   setFormData((prev) => ({ ...prev, mobileNumber: mobile }));
@@ -334,7 +389,17 @@ export default function App() {
                   }
                 }}
                 onPhotoChange={(file) => setDocs((prev) => ({ ...prev, applicant_photo: file }))}
-                onVerified={(state) => setOtpState(state)}
+                onLocationDetected={handleLocationDetected}
+                onVerified={(state) => {
+                  setOtpState(state);
+                  if (state.verifiedMobile) {
+                    setRecentMobileNumbers((prev) =>
+                      prev.includes(state.verifiedMobile!)
+                        ? prev
+                        : [state.verifiedMobile!, ...prev].slice(0, 3)
+                    );
+                  }
+                }}
                 onProceedToDetails={() => {
                   setFormError(null);
                   setWorkflowStep(2);
@@ -350,6 +415,7 @@ export default function App() {
                 docs={docs}
                 onDocChange={(key, file) => setDocs((prev) => ({ ...prev, [key]: file }))}
                 otpState={otpState}
+                onLocationDetected={handleLocationDetected}
                 onBackToStart={() => {
                   setWorkflowStep(1);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -361,6 +427,16 @@ export default function App() {
             )}
 
             {workflowStep === 3 && draftSession && (
+              <EligibilityCelebrationStep
+                draft={draftSession}
+                onProceedToFee={() => {
+                  setWorkflowStep(4);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
+            )}
+
+            {workflowStep === 4 && draftSession && (
               <PaymentStep
                 draft={draftSession}
                 config={config}
@@ -372,7 +448,7 @@ export default function App() {
               />
             )}
 
-            {workflowStep === 4 && finalReceipt && (
+            {workflowStep === 5 && finalReceipt && (
               <SuccessStep
                 receipt={finalReceipt}
                 onTrackApplication={(appId) => {

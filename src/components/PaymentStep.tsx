@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
+import { apiUrl } from '../lib/api';
 import {
   AlertTriangle,
   Check,
@@ -126,7 +127,7 @@ export function PaymentStep({
         return;
       }
 
-      const orderResp = await fetch('/api/payments/create-order', {
+      const orderResp = await fetch(apiUrl('/api/payments/create-order'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -183,7 +184,7 @@ export function PaymentStep({
         },
         modal: {
           ondismiss: async () => {
-            await fetch('/api/payments/mark-failed', {
+            await fetch(apiUrl('/api/payments/mark-failed'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -205,7 +206,7 @@ export function PaymentStep({
           razorpay_signature: string;
         }) => {
           try {
-            const verifyResp = await fetch('/api/payments/verify', {
+            const verifyResp = await fetch(apiUrl('/api/payments/verify'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -243,7 +244,7 @@ export function PaymentStep({
 
       rzp.on('payment.failed', async (failResp) => {
         const desc = failResp.error?.description || 'Payment failed at gateway';
-        await fetch('/api/payments/mark-failed', {
+        await fetch(apiUrl('/api/payments/mark-failed'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

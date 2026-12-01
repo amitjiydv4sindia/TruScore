@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { apiUrl } from '../lib/api';
 import {
   Download,
   FileText,
@@ -101,7 +102,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
         if (statusFilter !== 'ALL') params.set('status', statusFilter);
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
 
-        const resp = await fetch(`/api/admin/applications?${params.toString()}`, {
+        const resp = await fetch(apiUrl(`/api/admin/applications?${params.toString()}`), {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (resp.status === 401) {
@@ -122,7 +123,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
   );
 
   const fetchPayments = useCallback(async (token: string) => {
-    const resp = await fetch('/api/admin/payments', {
+    const resp = await fetch(apiUrl('/api/admin/payments'), {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (resp.status === 401) {
@@ -153,7 +154,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
 
     setAuthLoading(true);
     try {
-      const resp = await fetch('/api/admin/bootstrap', {
+      const resp = await fetch(apiUrl('/api/admin/bootstrap'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passcode }),
@@ -179,7 +180,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
     setAuthError(null);
     setAuthLoading(true);
     try {
-      const resp = await fetch('/api/admin/login', {
+      const resp = await fetch(apiUrl('/api/admin/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passcode }),
@@ -203,7 +204,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
     setLoadingDetail(true);
     setStatusMessage(null);
     try {
-      const resp = await fetch(`/api/admin/applications/${encodeURIComponent(draftRef)}`, {
+      const resp = await fetch(apiUrl(`/api/admin/applications/${encodeURIComponent(draftRef)}`), {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
       if (!resp.ok) return;
@@ -222,7 +223,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
 
   const handleDownloadDocument = async (docId: number, originalName: string) => {
     if (!adminToken) return;
-    const resp = await fetch(`/api/admin/documents/${docId}/download`, {
+    const resp = await fetch(apiUrl(`/api/admin/documents/${docId}/download`), {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     if (!resp.ok) return;
@@ -243,7 +244,7 @@ export function AdminDashboard({ config, onConfigRefresh }: AdminDashboardProps)
     setStatusMessage(null);
     try {
       const resp = await fetch(
-        `/api/admin/applications/${encodeURIComponent(selectedDetail.application.draftRef)}/status`,
+        apiUrl(`/api/admin/applications/${encodeURIComponent(selectedDetail.application.draftRef)}/status`),
         {
           method: 'PATCH',
           headers: {

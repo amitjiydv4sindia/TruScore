@@ -120,10 +120,34 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
-  // Baseline security headers without breaking AI Studio iframe preview
-  app.use((_req, res, next) => {
+  // Baseline security headers & scoped CORS for Capacitor Android APK without wildcard on auth routes
+  const allowedOrigins = new Set<string>([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+  ]);
+  if (process.env.APP_URL?.trim()) {
+    try {
+      allowedOrigins.add(new URL(process.env.APP_URL.trim()).origin);
+    } catch {
+      // Ignore invalid APP_URL
+    }
+  }
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     next();
   });
 
@@ -150,6 +174,85 @@ async function startServer(): Promise<void> {
         adminClaimed: hasClaimedAdmin(),
       },
     });
+  });
+
+  // Reverse geocoding for Current Location option (strictly numeric lat/lon on allowlisted OSM endpoint)
+  const locationLimiter = createRateLimiter(5 * 60 * 1000, 15, 'location-reverse');
+  app.get('/api/location/reverse', locationLimiter, async (req, res) => {
+    const lat = Number(req.query.lat);
+    const lon = Number(req.query.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      res.status(400).json({ error: 'Valid latitude and longitude coordinates are required.' });
+      return;
+    }
+
+    try {
+      const url = new URL('https://nominatim.openstreetmap.org/reverse');
+      url.searchParams.set('format', 'jsonv2');
+      url.searchParams.set('lat', lat.toFixed(6));
+      url.searchParams.set('lon', lon.toFixed(6));
+      url.searchParams.set('addressdetails', '1');
+
+      const resp = await fetch(url.toString(), {
+        headers: {
+          'User-Agent': 'TruScoreFinancePortal/1.0',
+          'Accept-Language': 'en-IN,en',
+        },
+      });
+      if (!resp.ok) {
+        res.json({
+          lat: Number(lat.toFixed(5)),
+          lon: Number(lon.toFixed(5)),
+          addressLine: '',
+          city: '',
+          state: '',
+          pinCode: '',
+          displayName: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+        });
+        return;
+      }
+
+      const data = (await resp.json()) as {
+        display_name?: string;
+        address?: {
+          house_number?: string;
+          road?: string;
+          suburb?: string;
+          neighbourhood?: string;
+          city?: string;
+          town?: string;
+          village?: string;
+          state_district?: string;
+          state?: string;
+          postcode?: string;
+        };
+      };
+
+      const addr = data.address || {};
+      const streetParts = [addr.house_number, addr.road, addr.neighbourhood, addr.suburb].filter(Boolean);
+      const city = addr.city || addr.town || addr.village || addr.state_district || '';
+      const rawPin = (addr.postcode || '').replace(/\D/g, '').slice(0, 6);
+
+      res.json({
+        lat: Number(lat.toFixed(5)),
+        lon: Number(lon.toFixed(5)),
+        addressLine: streetParts.join(', '),
+        city,
+        state: addr.state || '',
+        pinCode: rawPin,
+        displayName: data.display_name || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+      });
+    } catch {
+      res.json({
+        lat: Number(lat.toFixed(5)),
+        lon: Number(lon.toFixed(5)),
+        addressLine: '',
+        city: '',
+        state: '',
+        pinCode: '',
+        displayName: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+      });
+    }
   });
 
   // 2. Real OTP Send (Twilio Verify / MSG91 / Fast2SMS / Authorized Aadhaar Gateway)

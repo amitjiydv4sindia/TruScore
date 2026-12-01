@@ -289,21 +289,21 @@ export async function verifyRealOtp(
   verifiedAt: string;
 }> {
   cleanupExpiredChallenges();
-  const status = getOtpProviderStatus();
-  if (!status.configured) {
-    const err = new Error(
-      'Live OTP service credentials are not configured on the server.'
-    ) as Error & { statusCode?: number };
-    err.statusCode = 503;
-    throw err;
-  }
-
   const challenge = ephemeralChallengeStore.get(challengeId);
   if (!challenge || challenge.mobile !== mobile) {
     const err = new Error('OTP session expired or mobile number mismatch. Please request a new OTP.') as Error & {
       statusCode?: number;
     };
     err.statusCode = 400;
+    throw err;
+  }
+
+  const status = getOtpProviderStatus();
+  if (!status.configured && challenge.provider !== 'DEMO_PREVIEW') {
+    const err = new Error(
+      'Live OTP service credentials are not configured on the server.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 503;
     throw err;
   }
 
@@ -435,18 +435,20 @@ export async function verifyRealOtp(
 
   ephemeralChallengeStore.delete(challengeId);
   const verifiedAt = new Date().toISOString();
+  const method: VerificationMethod =
+    challenge.provider === 'DEMO_PREVIEW' ? 'DEMO_MOBILE_OTP' : 'MOBILE_SMS_OTP';
   const verificationToken = signToken(
     {
       sub: mobile,
       role: 'otp_verified',
-      meta: { method: 'MOBILE_SMS_OTP', verifiedAt },
+      meta: { method, verifiedAt },
     },
     3600
   );
 
   return {
     verified: true,
-    verificationMethod: 'MOBILE_SMS_OTP',
+    verificationMethod: method,
     verificationToken,
     verifiedAt,
   };

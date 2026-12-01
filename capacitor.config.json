@@ -1,0 +1,8 @@
+{
+  "appId": "com.truscore.finance",
+  "appName": "TruScore Finance",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  }
+}
